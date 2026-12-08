@@ -95,7 +95,7 @@ Prometheus metrics from every node and gateway, a pre-provisioned Grafana dashbo
 <td valign="top">
 
 #### 🧪 Tested where it hurts
-151 C++ and 42 Java tests, Testcontainers against the real node image, and an end-to-end run that **kills, decommissions and partitions** nodes on every PR.
+152 C++ and 42 Java tests, Testcontainers against the real node image, and an end-to-end run that **kills, decommissions and partitions** nodes on every PR.
 
 </td>
 </tr>
@@ -106,7 +106,7 @@ Prometheus metrics from every node and gateway, a pre-provisioned Grafana dashbo
 <td align="center" valign="top" width="25%"><h3>~800 req/s</h3>through nginx → JWT gateway → quorum, on a single laptop</td>
 <td align="center" valign="top" width="25%"><h3>9.7 ms</h3>GET p50 at 10 virtual users<br>(N=3, W=2, R=2)</td>
 <td align="center" valign="top" width="25%"><h3>97.4 %</h3>of reads served while a node is killed mid-load</td>
-<td align="center" valign="top" width="25%"><h3>151 + 42</h3>C++ / Java tests, plus e2e failure drills on every PR</td>
+<td align="center" valign="top" width="25%"><h3>152 + 42</h3>C++ / Java tests, plus e2e failure drills on every PR</td>
 </tr>
 </table>
 
@@ -336,6 +336,8 @@ k6 drives the full HTTP + JWT path (nginx → gateway → coordinator → replic
 | higher load | 2 | 50 | **806 req/s** | 15.1 ms | 42.6 ms | 17.9 ms | 47.4 ms | 0.43 % |
 | loose quorum | 1 | 50 | **850 req/s** | 12.8 ms | 43.8 ms | 14.8 ms | 54.6 ms | 0.10 % |
 
+**Coordinator alone (`bench/micro/`):** replica calls used to start a new thread each. They now run on a fixed pool, which raised in-process quorum-write throughput **5.9×** at 32 concurrent clients (8.3k → 48.9k puts/s) and cut p99 from 15.8 ms to 2.7 ms. Details in [`docs/decisions/fanout-pool.md`](docs/decisions/fanout-pool.md).
+
 **Kill a node mid-load (`bench/chaos.sh`):** 97.4 % of reads succeed across the whole window, including the instant of the kill, and once the node restarts read repair heals its stale copies (`read_repair_total` +6). Methodology, the p99 tail under saturation and the W=1 vs W=2 trade-off are in [`bench/RESULTS.md`](bench/RESULTS.md).
 
 > [!NOTE]
@@ -346,7 +348,7 @@ k6 drives the full HTTP + JWT path (nginx → gateway → coordinator → replic
 ```mermaid
 flowchart LR
     push(["push / PR"]) --> cpp & gw & img
-    cpp["C++<br/>clang-format · build<br/>151 GoogleTest cases"] --> e2e
+    cpp["C++<br/>clang-format · build<br/>152 GoogleTest cases"] --> e2e
     gw["Gateway<br/>Spotless · JUnit + Mockito<br/>Testcontainers"] --> e2e
     img["Docker images<br/>node + gateway"]
     e2e["End-to-end<br/>full compose stack<br/>kill · decommission · partition"]
@@ -391,6 +393,7 @@ Each tier was planned, built with tests, and closed with a design record coverin
 | test | In-process cluster harness and vector-clock properties (it found 3 live bugs) | [tier-testing](docs/decisions/tier-testing.md) |
 | 4.6 | Permanent node removal (`LEAVE`) | [tier-4.6](docs/decisions/tier-4.6.md) |
 | 4.7 | Membership anti-entropy and audit hardening | [tier-4.7](docs/decisions/tier-4.7.md) |
+| 5.1 | Coordinator fan-out on a fixed thread pool | [fanout-pool](docs/decisions/fanout-pool.md) |
 
 ## Reference
 

@@ -76,3 +76,18 @@ overwrite keys while it's down → `docker start node2` → converge. Measured r
 - `bench/chaos.sh` runs the kill-under-load scenario end to end (one command).
 - Raw k6 summaries include per-op trends (`get_latency`, `put_latency`), `http_reqs`
   (throughput), `write_rejected`, and `op_errors`.
+
+## Coordinator micro-benchmark (`bench/micro/`)
+
+In-process, no network: `coordinatePut` against a fake replica client that acknowledges after 200 µs,
+N=3, W=2. Medians of three 3-second runs on a 2-core cloud VM, before and after moving replica calls
+from a thread per call to a fixed pool:
+
+| Concurrent clients | Before: puts/s | After: puts/s | Before: p99 | After: p99 |
+|---:|---:|---:|---:|---:|
+| 1 | 2,259 | 2,463 | 0.63 ms | 0.62 ms |
+| 8 | 9,476 | 21,891 | 2.9 ms | 0.62 ms |
+| 32 | 8,324 | 48,920 | 15.8 ms | 2.7 ms |
+
+Reproduce: `cmake -S . -B build -DBUILD_BENCHMARKS=ON && cmake --build build --target coordinator_bench && ./build/coordinator_bench 32 3 200`
+(arguments: client threads, seconds, replica delay in µs). See `docs/decisions/fanout-pool.md`.

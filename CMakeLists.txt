@@ -135,3 +135,10 @@ if(BUILD_TESTING)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+# --- Micro-benchmarks (off by default) -----------------------------------
+option(BUILD_BENCHMARKS "Build in-process micro-benchmarks (bench/micro)" OFF)
+if(BUILD_BENCHMARKS)
+    add_executable(coordinator_bench bench/micro/coordinator_bench.cpp)
+    target_link_libraries(coordinator_bench PRIVATE kv_core Threads::Threads)
+endif()

@@ -8,14 +8,15 @@
 #include <utility>
 
 #include "hints/hint_store.h"
+#include "net/thread_pool.h"
 #include "router.h"
 
 using namespace std;
 using Ordering = VectorClock::Ordering;
 
-// Tracks how many background (fan-out / read-repair) threads are still running so
-// the destructor can wait for them. Held via shared_ptr and captured by each
-// worker, so the counter itself outlives the coordinator if a worker somehow
+// Tracks how many background (fan-out / read-repair) tasks are queued or running
+// so the destructor can wait for them. Held via shared_ptr and captured by each
+// task, so the counter itself outlives the coordinator if a task somehow
 // lingers — though the destructor's drain means that never actually happens.
 struct Coordinator::Background {
     mutex m;
@@ -31,11 +32,15 @@ Coordinator::Coordinator(NodeInfo self, Router *router, StorageEngine *storage,
       replicas_(replicas),
       metrics_(metrics),
       defaults_(defaults),
-      bg_(make_shared<Background>()) {}
+      bg_(make_shared<Background>()),
+      pool_(make_unique<ThreadPool>(defaults.fanout_threads)) {}
 
 Coordinator::~Coordinator() {
-    unique_lock<mutex> lk(bg_->m);
-    bg_->cv.wait(lk, [&] { return bg_->outstanding == 0; });
+    {
+        unique_lock<mutex> lk(bg_->m);
+        bg_->cv.wait(lk, [&] { return bg_->outstanding == 0; });
+    }
+    pool_->shutdown();  // nothing is queued or running any more; join the workers
 }
 
 void Coordinator::spawnBackground(function<void()> fn) {
@@ -43,13 +48,19 @@ void Coordinator::spawnBackground(function<void()> fn) {
         lock_guard<mutex> lk(bg_->m);
         ++bg_->outstanding;
     }
-    auto bg = bg_;  // keep the tracker alive for the worker
-    thread([bg, fn = move(fn)]() {
+    auto bg = bg_;  // keep the tracker alive for the task
+    function<void()> task = [bg, fn = move(fn)]() {
         fn();
         lock_guard<mutex> lk(bg->m);
         --bg->outstanding;
         bg->cv.notify_all();
-    }).detach();
+    };
+    // Before this pool existed, every replica call started (and tore down) its own
+    // thread: two per write at N=3, more with read repair. A fixed pool removes
+    // that cost and bounds the node's thread count. enqueue only fails after
+    // shutdown, which the destructor does last; run inline then so the counter
+    // still drains.
+    if (!pool_->enqueue(task)) task();
 }
 
 VectorClock Coordinator::localClock(const string &key) const {
