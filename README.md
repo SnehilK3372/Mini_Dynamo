@@ -396,6 +396,13 @@ Each tier was planned, built with tests, and closed with a design record coverin
 | 5.1 | Coordinator fan-out on a fixed thread pool | [fanout-pool](docs/decisions/fanout-pool.md) |
 | 5.2 | Merkle anti-entropy wired across nodes | [merkle-antientropy](docs/decisions/merkle-antientropy.md) |
 
+### How I built this
+
+Mini Dynamo started from a key-value store I wrote myself (the first commit: consistent hashing and a custom TCP
+protocol). I then planned the system tier by tier ([`docs/build_plan.md`](docs/build_plan.md)) and built each tier with
+Claude Code as the implementer. A tier closed only when its tests passed and its design record was written. Commits
+made with Claude carry a `Co-Authored-By` line.
+
 ## Reference
 
 <details>
