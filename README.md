@@ -95,7 +95,7 @@ Prometheus metrics from every node and gateway, a pre-provisioned Grafana dashbo
 <td valign="top">
 
 #### 🧪 Tested where it hurts
-152 C++ and 42 Java tests, Testcontainers against the real node image, and an end-to-end run that **kills, decommissions and partitions** nodes on every PR.
+166 C++ and 42 Java tests, Testcontainers against the real node image, and an end-to-end run that **kills, decommissions and partitions** nodes on every PR.
 
 </td>
 </tr>
@@ -106,7 +106,7 @@ Prometheus metrics from every node and gateway, a pre-provisioned Grafana dashbo
 <td align="center" valign="top" width="25%"><h3>~800 req/s</h3>through nginx → JWT gateway → quorum, on a single laptop</td>
 <td align="center" valign="top" width="25%"><h3>9.7 ms</h3>GET p50 at 10 virtual users<br>(N=3, W=2, R=2)</td>
 <td align="center" valign="top" width="25%"><h3>97.4 %</h3>of reads served while a node is killed mid-load</td>
-<td align="center" valign="top" width="25%"><h3>152 + 42</h3>C++ / Java tests, plus e2e failure drills on every PR</td>
+<td align="center" valign="top" width="25%"><h3>166 + 42</h3>C++ / Java tests, plus e2e failure drills on every PR</td>
 </tr>
 </table>
 
@@ -348,7 +348,7 @@ k6 drives the full HTTP + JWT path (nginx → gateway → coordinator → replic
 ```mermaid
 flowchart LR
     push(["push / PR"]) --> cpp & gw & img
-    cpp["C++<br/>clang-format · build<br/>152 GoogleTest cases"] --> e2e
+    cpp["C++<br/>clang-format · build<br/>166 GoogleTest cases"] --> e2e
     gw["Gateway<br/>Spotless · JUnit + Mockito<br/>Testcontainers"] --> e2e
     img["Docker images<br/>node + gateway"]
     e2e["End-to-end<br/>full compose stack<br/>kill · decommission · partition"]
@@ -365,7 +365,7 @@ flowchart LR
 
 | Layer | What it covers | Run it |
 |---|---|---|
-| **Unit (C++)** | ring and hashing, vector-clock comparison and pruning (incl. property tests), quorum arithmetic, coordinator, SWIM, hints, Merkle trees, connection and thread pools, RocksDB persistence, an **in-process multi-node cluster harness** | `scripts/dev-test.sh` |
+| **Unit (C++)** | ring and hashing, vector-clock comparison and pruning (incl. property tests), quorum arithmetic, coordinator, SWIM, hints, Merkle trees and anti-entropy exchanges, connection and thread pools, RocksDB persistence, an **in-process multi-node cluster harness** | `scripts/dev-test.sh` |
 | **Unit (Java)** | gateway service layer with the cluster mocked (404 / 409 / 502 / 503 paths), JWT, the wire codec, the Java ring hash | `cd gateway && ./mvnw test` |
 | **Integration** | REST Assured against real PostgreSQL via Testcontainers; `RealClusterIT` drives the **actual C++ node image** over the real wire protocol | `cd gateway && NODE_IMAGE=mini-dynamo-node:ci ./mvnw verify` |
 | **End-to-end** | availability under a node kill, convergence on recovery, permanent decommission, and partition healing via membership anti-entropy | `scripts/e2e.sh` |
@@ -394,6 +394,7 @@ Each tier was planned, built with tests, and closed with a design record coverin
 | 4.6 | Permanent node removal (`LEAVE`) | [tier-4.6](docs/decisions/tier-4.6.md) |
 | 4.7 | Membership anti-entropy and audit hardening | [tier-4.7](docs/decisions/tier-4.7.md) |
 | 5.1 | Coordinator fan-out on a fixed thread pool | [fanout-pool](docs/decisions/fanout-pool.md) |
+| 5.2 | Merkle anti-entropy wired across nodes | [merkle-antientropy](docs/decisions/merkle-antientropy.md) |
 
 ## Reference
 
@@ -417,6 +418,7 @@ A node is configured entirely by environment variables:
 | `MAX_CLOCK_ENTRIES` | Vector-clock bound (default 20) |
 | `WORKER_THREADS` / `POOL_MAX_CONNS_PER_PEER` | Server thread pool / per-peer connection pool |
 | `GOSSIP_*` | SWIM period, ping timeout, K, suspicion multiplier |
+| `ANTIENTROPY_INTERVAL_SECONDS` / `ANTIENTROPY_TIMEOUT_MS` | Seconds between anti-entropy rounds (default 300) / timeout for its requests (default 5000) |
 
 Building outside Docker requires Linux (POSIX sockets): `cmake -S . -B build && cmake --build build -j4` produces `build/kvstore`. The unit tests build anywhere.
 
@@ -440,6 +442,8 @@ Plain TCP, **length-prefixed frames** (`<byte-length>\n<payload>`) with a pipe-d
 | `LEAVE\|<node_id>` | `RESPONSE\|OK\|left` or `RESPONSE\|ERROR\|<reason>`: **permanently** remove a node from the ring (Tier 4.6, see `scripts/leave.sh`). Send to any live node; the target need not participate |
 | `SWIM_PING` / `SWIM_PING_REQ` / `SWIM_ACK` / `SWIM_JOIN` | Gossip membership and failure detection (internal, Tier 4.1). Since Tier 4.7 every `SWIM_ACK` also carries a **membership digest** as its final field |
 | `SWIM_SYNC\|<sender>\|<events>` / `SWIM_SYNC_ACK\|<sender>\|<events>` | Membership anti-entropy (internal, Tier 4.7): a push-pull full-state exchange, triggered by a persistent digest mismatch |
+| `MERKLE_TREE\|<requester>` | `RESPONSE\|OK\|<leaf:hash,...>`: the Merkle tree of keys this node shares with the requester (internal, data anti-entropy) |
+| `MERKLE_KEYS\|<requester>\|<first-last,...>` | `RESPONSE\|OK\|<b64key:b64version,...>`: the shared keys whose hash falls in those ranges, with full versions (internal) |
 
 Node ids are validated everywhere they enter the system (Tier 4.7), because an id containing a delimiter would corrupt gossip parsing cluster-wide. *(The legacy `JOIN` verb was removed in Tier 4.7: it changed the ring with no membership checks and nothing sent it any more.)*
 
@@ -483,10 +487,10 @@ curl -fsSL https://raw.githubusercontent.com/SnehilK3372/Mini_Dynamo/main/deploy
 ## Honest status
 
 - **"Scales to thousands" is unproven.** The 5 → 100 node harness exists; the multi-host run has not happened yet.
-- **Merkle anti-entropy is not wired across nodes.** The tree is implemented and unit-tested, but the cross-node exchange is stubbed, so `antientropy_syncs_total` stays at 0. Read repair and hinted handoff are the convergence mechanisms that actually run.
+- **Anti-entropy can't merge concurrent versions.** Merkle anti-entropy now runs across nodes, so even keys nobody reads converge. But each replica stores one value per key, so two *concurrent* versions are left as they are until a read surfaces both as siblings.
 - Every known limit (single points of failure, and what would break first at scale) is catalogued in **[`docs/scalability-constraints.md`](docs/scalability-constraints.md)**.
 
-**Next up:** wire the `MERKLE_*` exchange so rarely-read keys converge (the largest correctness gap); per-replica sibling storage; pool the forward-to-primary and gossip paths; multiple seeds; TLS at the edge; an epoll server if a node ever needs true C10K.
+**Next up:** per-replica sibling storage (so anti-entropy can reconcile concurrent versions too); pool the forward-to-primary and gossip paths; multiple seeds; TLS at the edge; an epoll server if a node ever needs true C10K.
 
 ## Documentation
 
@@ -513,7 +517,7 @@ Mini_Dynamo/
 │   ├── vector_clock.*      causality, comparison, pruning
 │   ├── gossip/             SWIM membership, failure detection, anti-entropy sync
 │   ├── hints/              hinted-handoff store and delivery thread
-│   ├── antientropy/        Merkle tree (cross-node exchange still stubbed)
+│   ├── antientropy/        Merkle trees and cross-node data anti-entropy
 │   ├── net/                framing, TCP server, thread pool, connection pool
 │   └── storage/            StorageEngine interface: RocksDB and in-memory
 ├── gateway/                Spring Boot 3 REST gateway (JWT, JPA, ring-aware routing)

@@ -4,11 +4,13 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <thread>
 #include <vector>
 
 #include "antientropy/antientropy_thread.h"
+#include "antientropy/sync.h"
 #include "base64.h"
 #include "gossip/gossip_thread.h"
 #include "hints/handoff_thread.h"
@@ -247,19 +249,40 @@ int main() {
 
     // --- Anti-Entropy ---
     int ae_interval = stoi(getenv_str("ANTIENTROPY_INTERVAL_SECONDS", "300"));
-
-    auto exchange_fn = [&send_fn](const NodeInfo &peer, const MerkleTree &ours) -> MerkleTree {
-        (void)ours;
-        // Simplified: in a full implementation, serialize the tree and exchange
-        // with the peer over the wire. For now, anti-entropy relies on the pull-
-        // based key exchange (the merkle comparison triggers range pulls).
-        (void)send_fn;
-        (void)peer;
-        return MerkleTree();
+    // Tree and key replies can be hundreds of KB and the peer scans its store to
+    // build them, so anti-entropy gets a longer timeout than gossip's 500 ms.
+    int ae_timeout_ms = stoi(getenv_str("ANTIENTROPY_TIMEOUT_MS", "5000"));
+    auto ae_send = [ae_timeout_ms](const string &h, uint16_t p, const string &payload) -> string {
+        TCPClient client;
+        return client.sendAndReceiveFramed(h, static_cast<int>(p), payload, ae_timeout_ms);
     };
 
-    auto pull_fn = [](const NodeInfo &, uint64_t,
-                      uint64_t) -> vector<pair<string, VersionedValue>> { return {}; };
+    // "RESPONSE|OK|<payload>" -> payload; anything else (error, timeout, empty) -> nullopt.
+    auto ok_payload = [](const string &resp) -> optional<string> {
+        static const string kOk = "RESPONSE|OK";
+        if (resp.compare(0, kOk.size(), kOk) != 0) return nullopt;
+        if (resp.size() == kOk.size()) return string();
+        if (resp[kOk.size()] != '|') return nullopt;
+        return resp.substr(kOk.size() + 1);
+    };
+
+    auto exchange_fn = [&ae_send, ok_payload,
+                        node_id](const NodeInfo &peer) -> optional<MerkleTree> {
+        auto payload = ok_payload(ae_send(peer.host, peer.port, "MERKLE_TREE|" + node_id));
+        if (!payload) return nullopt;
+        return antientropy::decodeTree(*payload);
+    };
+
+    auto pull_fn =
+        [&ae_send, ok_payload, node_id](
+            const NodeInfo &peer,
+            const vector<antientropy::KeyRange> &ranges) -> optional<antientropy::KeyValues> {
+        auto payload =
+            ok_payload(ae_send(peer.host, peer.port,
+                               "MERKLE_KEYS|" + node_id + "|" + antientropy::encodeRanges(ranges)));
+        if (!payload) return nullopt;
+        return antientropy::decodeKeys(*payload);
+    };
 
     auto push_fn = [&send_fn](const NodeInfo &peer, const string &key,
                               const VersionedValue &value) -> bool {
@@ -270,7 +293,7 @@ int main() {
     };
 
     AntiEntropyThread antientropy(myInfo, &router, node.storage(), exchange_fn, pull_fn, push_fn,
-                                  chrono::seconds(ae_interval));
+                                  chrono::seconds(ae_interval), qcfg.N, metrics_ptr);
     antientropy.start();
 
     jlog::msg("info", "anti-entropy started (interval=" + to_string(ae_interval) + "s)");

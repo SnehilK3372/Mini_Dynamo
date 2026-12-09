@@ -22,6 +22,7 @@ set(TEST_SOURCES
     swim_test.cpp
     hint_store_test.cpp
     merkle_tree_test.cpp
+    antientropy_test.cpp
     thread_pool_test.cpp
     connection_pool_test.cpp
     hash_test.cpp

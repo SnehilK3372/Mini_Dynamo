@@ -30,6 +30,7 @@ add_library(kv_core STATIC
     src/hints/handoff_thread.cpp
     src/antientropy/merkle_tree.cpp
     src/antientropy/antientropy_thread.cpp
+    src/antientropy/sync.cpp
     src/net/thread_pool.cpp
     src/net/connection_pool.cpp
 )

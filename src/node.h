@@ -59,6 +59,8 @@ class Node {
     void handleReadReplica(const vector<string> &f, int client_fd);  // coordinator→replica read
     void handleRingQuery(int client_fd);  // read-only ring snapshot (does not mutate the ring)
     void handleLeave(const vector<string> &f, int client_fd);  // administrative permanent removal
+    void handleMerkleTree(const vector<string> &f, int client_fd);  // anti-entropy: our tree
+    void handleMerkleKeys(const vector<string> &f, int client_fd);  // anti-entropy: keys in ranges
 
     int effN(int requested) const { return requested > 0 ? requested : cfg_.N; }
     int effW(int requested) const { return requested > 0 ? requested : cfg_.W; }

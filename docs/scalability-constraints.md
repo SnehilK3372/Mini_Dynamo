@@ -17,7 +17,7 @@ been run, so `bench/scale/RESULTS.md` is empty.
 | Was | Fixed by |
 |---|---|
 | Membership learned only at JOIN; ring views diverged; no dead-node removal | 4.1 SWIM gossip |
-| Writes lost when an owner was down; rarely-read keys never converged | 4.2 hinted handoff (+ Merkle, partly — see §2.1) |
+| Writes lost when an owner was down; rarely-read keys never converged | 4.2 hinted handoff; 5.2 Merkle anti-entropy across nodes (§2.1) |
 | One socket + one thread per replica call; dead replicas stalled reads 500 ms each | 4.3 connection pool and liveness-aware reads (sockets); coordinator fan-out pool (threads, see `decisions/fanout-pool.md`) |
 | Every request coordinated on the first seed node (node1) | 4.4 ring-aware routing |
 | Vector clocks grew one entry per coordinator, forever | 4.5 pruning |
@@ -37,9 +37,9 @@ What remains, and must be accepted:
 - **Ownership moves; data does not follow.** Removal hands the departed node's key ranges to the right
   new owners, but they hold nothing for those keys until something populates them. Read repair heals
   only keys that are *read*; hinted handoff heals only the outage the coordinator noticed. The general
-  mechanism that would stream the ranges is **anti-entropy, still stubbed** (§2.1). So after a
-  decommission, unread keys stay under-replicated until read. Strictly better than the pre-4.6 state
-  (permanently-wrong ownership), not good.
+  mechanism that streams the ranges is anti-entropy (§2.1), wired since 5.2: each round a node
+  reconciles with one random peer, so a new owner fills its ranges over the next few rounds
+  (default every 5 min). Until then, unread keys are under-replicated.
 - **Tombstones are in-memory.** A decommission is forgotten only if *every* node restarts at once —
   narrow, since a permanently-dead node never returns and a fresh node learns membership from peers that
   exclude `Left`. Tier 4.7's membership sync narrows it further: any single surviving node re-seeds the
@@ -51,16 +51,21 @@ What remains, and must be accepted:
 - **Blast radius.** `LEAVE` lives on the node's internal port, which already accepts arbitrary
   `REPLICATE` writes — no new trust boundary, but a more destructive verb on an unauthenticated surface.
 
-### 2.1 Anti-entropy is not wired across nodes — **the biggest functional gap**
-`MerkleTree` is implemented and unit-tested, but `exchange_fn`/`pull_fn` in `src/main.cpp` are
-**stubs that return empty**. So nodes never actually compare trees.
+### 2.1 Anti-entropy: wired since 5.2, with known limits
+Nodes now compare Merkle trees of the keys they share (`MERKLE_TREE`) and fetch differing ranges
+(`MERKLE_KEYS`); one exchange repairs both sides. See `decisions/merkle-antientropy.md`. What remains:
 
-**Consequence:** the only convergence mechanisms that truly run are read repair (heals only keys that
-are *read*) and hinted handoff (heals only outages the coordinator noticed, within the 3h hint TTL).
-A key written during an outage that outlives the hint TTL, and is never read, **can stay divergent
-indefinitely**. `antientropy_syncs_total` will sit at 0 — that is expected, not a bug to chase.
+- **Concurrent versions are not reconciled.** A replica stores one value per key, so when two replicas
+  hold concurrent versions there is nowhere to keep both; anti-entropy leaves them, and the pair is
+  re-detected every round until a read resolves it. *Fix:* per-replica sibling storage.
+- **Every pull scans the peer's whole store.** `MERKLE_KEYS` is answered with a `forEach`, and a node that
+  differs everywhere needs up to 64 pulls (512 leaves each). Fine at this project's scale; at millions
+  of keys per node the peer should keep a key index by hash range.
+- **Convergence is probabilistic in time.** One random peer per round; with N=3 a given replica pair
+  meets about every (nodes − 1) rounds. `ANTIENTROPY_INTERVAL_SECONDS` trades bandwidth for speed.
+- **Trees are rebuilt from scratch each round** (a full scan), rather than maintained incrementally.
 
-*Bounds:* correctness under long//repeated outages. *Fix:* implement the `MERKLE_*` wire protocol.
+*Bounds:* how fast silent divergence heals, and the cost on large stores.
 
 ### 2.2 The `seed` service is a join-time single point of failure
 In the Swarm stack, all `kvstore` replicas seed off one `seed` replica. If it's down, **new nodes
@@ -233,7 +238,7 @@ the benchmark runs:
 1. **The gateway/k6 tier** saturates (§2.4) — probably well before the cluster does.
 2. **Convergence time** if gossip doesn't hold O(log N) (§2.7) — the property that decides whether
    "scales to thousands" is credible at all.
-3. **Correctness under long outages**, because anti-entropy isn't wired (§2.1) — silent divergence.
+3. **Anti-entropy cost on large stores** (§2.1): every pull scans the peer's whole store.
 4. **Worker exhaustion** (§2.5) only under many unpooled clients.
 
 ## 5. The claim this project has *not* yet earned
