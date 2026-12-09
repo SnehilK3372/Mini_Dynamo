@@ -18,7 +18,7 @@ been run, so `bench/scale/RESULTS.md` is empty.
 |---|---|
 | Membership learned only at JOIN; ring views diverged; no dead-node removal | 4.1 SWIM gossip |
 | Writes lost when an owner was down; rarely-read keys never converged | 4.2 hinted handoff (+ Merkle, partly — see §2.1) |
-| One socket + one thread per replica call; dead replicas stalled reads 500 ms each | 4.3 connection pool, thread pool, liveness-aware reads |
+| One socket + one thread per replica call; dead replicas stalled reads 500 ms each | 4.3 connection pool and liveness-aware reads (sockets); coordinator fan-out pool (threads, see `decisions/fanout-pool.md`) |
 | Every request coordinated on the first seed node (node1) | 4.4 ring-aware routing |
 | Vector clocks grew one entry per coordinator, forever | 4.5 pruning |
 

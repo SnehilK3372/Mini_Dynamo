@@ -16,6 +16,7 @@
 
 class Router;
 class HintStore;
+class ThreadPool;
 
 // Default quorum knobs (Dynamo's classic N=3, W=2, R=2 → W+R>N, so a read set
 // and a write set always overlap in at least one replica: strong-ish
@@ -31,6 +32,12 @@ struct QuorumConfig {
     // pruning discards causal information, so we only do it well past the point a
     // real key needs (see docs/decisions/tier-4.5.md).
     std::size_t max_clock_entries = 20;
+    // Worker threads for replica fan-out and read repair. Every replica call runs
+    // on this fixed pool instead of a fresh thread, so a busy node pays no
+    // per-request thread creation and its thread count stays bounded. A replica
+    // call holds a worker for at most `timeout`, so size it above
+    // (requests in flight) x (N - 1).
+    std::size_t fanout_threads = 32;
 };
 
 struct PutResult {
@@ -60,11 +67,12 @@ class Coordinator {
     Coordinator(NodeInfo self, Router *router, StorageEngine *storage, ReplicaClient *replicas,
                 Metrics *metrics, QuorumConfig defaults = {});
 
-    // Blocks until every background fan-out / read-repair thread this coordinator
-    // launched has finished. This guarantees no detached worker outlives the
-    // coordinator or the dependencies it borrows (Router/StorageEngine/
-    // ReplicaClient) — in production the coordinator lives for the whole process
-    // so this only matters at shutdown; in tests it makes teardown deterministic.
+    // Blocks until every background fan-out / read-repair task this coordinator
+    // queued has finished, then stops its worker pool. This guarantees no task
+    // outlives the coordinator or the dependencies it borrows (Router/
+    // StorageEngine/ReplicaClient) — in production the coordinator lives for the
+    // whole process so this only matters at shutdown; in tests it makes teardown
+    // deterministic.
     ~Coordinator();
 
     Coordinator(const Coordinator &) = delete;
@@ -116,7 +124,7 @@ class Coordinator {
     // the caller — read repair must add zero latency to the read it rides on.
     void repairAsync(const NodeInfo &peer, const std::string &key, const VersionedValue &value);
 
-    // Runs `fn` on a detached thread, registered with the background tracker so
+    // Runs `fn` on the fan-out pool, registered with the background tracker so
     // the destructor can wait for it. `fn` must capture everything it needs by
     // value (never `this`), so it stays valid even past this call's return.
     void spawnBackground(std::function<void()> fn);
@@ -132,7 +140,13 @@ class Coordinator {
     HintStore *hint_store_ = nullptr;
     IsAliveFn is_alive_fn_;
 
-    // Counts outstanding background threads; the destructor drains it to zero.
+    // Counts outstanding background tasks; the destructor drains it to zero.
     struct Background;
     std::shared_ptr<Background> bg_;
+
+    // Dedicated pool for replica calls. Separate from the TCP server's pool on
+    // purpose: server workers block waiting for a quorum, so if fan-out shared
+    // their pool, a burst of requests could occupy every worker and starve the
+    // very replica calls they are waiting on.
+    std::unique_ptr<ThreadPool> pool_;
 };

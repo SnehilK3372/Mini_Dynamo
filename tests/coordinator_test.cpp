@@ -366,3 +366,65 @@ TEST(Coordinator, SequentialWritesProduceDominatingClocks) {
     ASSERT_TRUE(second.ok);
     EXPECT_EQ(VectorClock::compare(second.clock, first.clock), VectorClock::Ordering::A_DOMINATES);
 }
+
+// ---- Fan-out pool -------------------------------------------------------
+
+namespace {
+// Acknowledges every write after a short delay and records how many writes were
+// in flight at once.
+class ConcurrencyProbe : public ReplicaClient {
+   public:
+    ReplicaWriteResult writeReplica(const NodeInfo &, const string &, const VersionedValue &,
+                                    std::chrono::milliseconds) override {
+        const int now = inflight_.fetch_add(1) + 1;
+        int seen = max_.load();
+        while (now > seen && !max_.compare_exchange_weak(seen, now)) {
+        }
+        std::this_thread::sleep_for(20ms);
+        inflight_.fetch_sub(1);
+        return {true};
+    }
+    ReplicaReadResult readReplica(const NodeInfo &, const string &,
+                                  std::chrono::milliseconds) override {
+        return {true, false, {}};
+    }
+    int maxInflight() const { return max_.load(); }
+    ~ConcurrencyProbe() override {
+        while (inflight_.load() > 0) std::this_thread::yield();
+    }
+
+   private:
+    std::atomic<int> inflight_{0};
+    std::atomic<int> max_{0};
+};
+}  // namespace
+
+TEST(Coordinator, ReplicaCallsRunOnABoundedPool) {
+    Router router;
+    router.addPhysicalNode(n("node1"));
+    router.addPhysicalNode(n("node2"));
+    router.addPhysicalNode(n("node3"));
+    InMemoryStorageEngine storage;
+    InMemoryMetrics metrics;
+    ConcurrencyProbe replicas;
+    QuorumConfig cfg;
+    cfg.fanout_threads = 4;
+    cfg.timeout = 2000ms;  // generous: 20 replica calls queue on 4 workers
+
+    std::atomic<int> ok{0};
+    {
+        Coordinator coord(n("node1"), &router, &storage, &replicas, &metrics, cfg);
+        std::vector<std::thread> clients;
+        for (int i = 0; i < 10; ++i) {
+            clients.emplace_back([&, i] {
+                if (coord.coordinatePut("key" + std::to_string(i), "v", {}, 3, 2).ok) ++ok;
+            });
+        }
+        for (auto &t : clients) t.join();
+    }  // destructor drains the remaining replica writes
+
+    EXPECT_EQ(ok.load(), 10);
+    // 10 puts x 2 remote replicas = 20 calls, but never more than 4 at once.
+    EXPECT_LE(replicas.maxInflight(), 4);
+    EXPECT_GE(replicas.maxInflight(), 2);  // and they really do run in parallel
+}
