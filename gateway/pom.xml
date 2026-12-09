@@ -30,7 +30,7 @@
         <!-- Override Spring Boot 3.3's managed Testcontainers (1.19.x) with a newer
              line whose bundled docker-java negotiates the Docker Engine API version
              (recent daemons require a minimum >= 1.40). -->
-        <testcontainers.version>1.20.4</testcontainers.version>
+        <testcontainers.version>1.21.4</testcontainers.version>
     </properties>
 
     <dependencies>
