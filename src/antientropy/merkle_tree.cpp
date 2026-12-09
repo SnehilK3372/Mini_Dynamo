@@ -30,6 +30,14 @@ uint64_t MerkleTree::nodeHash(size_t index) const {
     return nodes_[index];
 }
 
+uint64_t MerkleTree::leafHash(size_t leaf) const {
+    return leaf < leaf_start_ ? nodes_[leaf_start_ + leaf] : 0;
+}
+
+void MerkleTree::setLeafHash(size_t leaf, uint64_t hash) {
+    if (leaf < leaf_start_) nodes_[leaf_start_ + leaf] = hash;
+}
+
 void MerkleTree::clear() { std::fill(nodes_.begin(), nodes_.end(), 0); }
 
 std::vector<MerkleTree::DiffRange> MerkleTree::diff(const MerkleTree &a, const MerkleTree &b) {

@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "antientropy/sync.h"
 #include "base64.h"
 #include "log.h"
 #include "net/framing.h"
@@ -90,6 +91,10 @@ void Node::handleRequest(const string &payload, int client_fd) {
         handleRingQuery(client_fd);
     } else if (type == "LEAVE") {
         handleLeave(f, client_fd);
+    } else if (type == "MERKLE_TREE") {
+        handleMerkleTree(f, client_fd);
+    } else if (type == "MERKLE_KEYS") {
+        handleMerkleKeys(f, client_fd);
     } else if (type == "SWIM_PING" || type == "SWIM_PING_REQ" || type == "SWIM_ACK" ||
                type == "SWIM_JOIN" || type == "SWIM_SYNC" || type == "SWIM_SYNC_ACK") {
         if (gossip_) {
@@ -218,6 +223,34 @@ void Node::handleReplicate(const vector<string> &f, int client_fd) {
     // Ack either way: whether we stored the incoming version or kept a strictly
     // newer local one, our copy is at least as new as the coordinator's.
     reply(client_fd, "RESPONSE|OK");
+}
+
+// MERKLE_TREE|<requester_id>  -> RESPONSE|OK|<tree>
+// Anti-entropy, step 1: our Merkle tree over the keys we share with the
+// requester (both among a key's first N owners). Read-only.
+void Node::handleMerkleTree(const vector<string> &f, int client_fd) {
+    const string peer = field(f, 1);
+    if (peer.empty()) {
+        reply(client_fd, "RESPONSE|ERROR|missing_requester");
+        return;
+    }
+    MerkleTree tree = antientropy::buildSharedTree(*storage_, *router_, info.node_id, peer, cfg_.N);
+    reply(client_fd, "RESPONSE|OK|" + antientropy::encodeTree(tree));
+}
+
+// MERKLE_KEYS|<requester_id>|<ranges>  -> RESPONSE|OK|<keys>
+// Anti-entropy, step 2: our shared keys whose hash falls in the requested
+// ranges, with their full versions. Read-only; the requester decides what to
+// take and what to push back.
+void Node::handleMerkleKeys(const vector<string> &f, int client_fd) {
+    const string peer = field(f, 1);
+    auto ranges = antientropy::decodeRanges(field(f, 2));
+    if (peer.empty() || !ranges) {
+        reply(client_fd, "RESPONSE|ERROR|bad_merkle_keys_request");
+        return;
+    }
+    auto keys = antientropy::collectKeys(*storage_, *router_, info.node_id, peer, cfg_.N, *ranges);
+    reply(client_fd, "RESPONSE|OK|" + antientropy::encodeKeys(keys));
 }
 
 // READ|<key>|<origin>  (coordinator -> replica read)

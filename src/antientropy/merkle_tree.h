@@ -31,6 +31,13 @@ class MerkleTree {
     // Number of internal + leaf nodes (2^(depth+1) - 1 total, stored as 2^(depth+1)).
     size_t nodeCount() const { return nodes_.size(); }
 
+    // Leaves, for sending a tree over the wire: leafCount() buckets, each
+    // readable with leafHash(i). A receiver calls setLeafHash for each leaf it
+    // got, then build().
+    size_t leafCount() const { return leaf_start_; }
+    uint64_t leafHash(size_t leaf) const;
+    void setLeafHash(size_t leaf, uint64_t hash);
+
     // Identify leaf indices where two trees differ. Returns pairs of
     // (leaf_index, range_start_hash) for differing leaves.
     struct DiffRange {
